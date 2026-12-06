@@ -1,3 +1,4 @@
+const fs = require('fs');
 const axios = require('axios');
 
 const ML_SERVICE_URL = process.env.ML_SERVICE_URL || 'http://127.0.0.1:8000';
@@ -8,6 +9,52 @@ const mlClient = axios.create({
   headers: {
     'Content-Type': 'application/json',
   },
+});
+
+const fileSyncClient = axios.create({
+  baseURL: ML_SERVICE_URL,
+  timeout: 120000,
+  maxBodyLength: Infinity,
+  maxContentLength: Infinity,
+  headers: {
+    'Content-Type': 'application/json',
+  },
+});
+
+/**
+ * Ensures a dataset file on backend disk also exists on the ML service disk
+ * (required when backend and ML service run in separate containers like Render).
+ */
+const ensureFileOnMlService = async (filePath) => {
+  if (!filePath || !fs.existsSync(filePath)) {
+    return;
+  }
+
+  try {
+    const existsRes = await fileSyncClient.post('/ml/files/exists', {
+      file_path: filePath,
+    });
+    if (existsRes.data?.exists) {
+      return;
+    }
+
+    const contentBase64 = fs.readFileSync(filePath).toString('base64');
+    await fileSyncClient.post('/ml/files/sync', {
+      file_path: filePath,
+      content_base64: contentBase64,
+    });
+  } catch (err) {
+    // Allow main request to proceed and surface a clear error if ML service is unreachable
+    console.warn(`[ML File Sync Warning] ${err.message}`);
+  }
+};
+
+mlClient.interceptors.request.use(async (config) => {
+  const filePath = config?.data?.file_path;
+  if (filePath && config.url !== '/ml/files/exists' && config.url !== '/ml/files/sync') {
+    await ensureFileOnMlService(filePath);
+  }
+  return config;
 });
 
 /**
